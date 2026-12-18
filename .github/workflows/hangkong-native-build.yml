@@ -17,7 +17,6 @@ jobs:
       SKIP_ENV_VALIDATION: 'true'
       DISABLE_REDIS_LOGS: 'true'
       NEXT_TELEMETRY_DISABLED: '1'
-      NODE_OPTIONS: --max-old-space-size=4096
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -31,8 +30,20 @@ jobs:
           bun-version: 1.4.5
       - name: Compile release source on Ubuntu
         run: |
+          free -h
           bun install --frozen-lockfile --concurrent-scripts=1
-          bun run turbo run build --filter=@homarr/nextjs... --filter=@homarr/cli
+          set -o pipefail
+          NODE_OPTIONS=--max-old-space-size=8192 \
+            bun run turbo run build --filter=@homarr/nextjs... --filter=@homarr/cli --concurrency=2 2>&1 \
+            | tee "$RUNNER_TEMP/homarr-build.log"
+      - name: Upload build diagnostics on failure
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: homarr-build-log
+          path: ${{ runner.temp }}/homarr-build.log
+          if-no-files-found: ignore
+          retention-days: 7
       - name: Verify and package the standalone runtime
         run: |
           set -euo pipefail
