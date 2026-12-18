@@ -1,0 +1,60 @@
+name: Build Homarr for hangkong
+
+on:
+  push:
+    branches: [hangkong-build]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  linux-amd64:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env:
+      CI: 'true'
+      SKIP_ENV_VALIDATION: 'true'
+      DISABLE_REDIS_LOGS: 'true'
+      NEXT_TELEMETRY_DISABLED: '1'
+      NODE_OPTIONS: --max-old-space-size=4096
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24.22.3 # Matches this release's Dockerfile runtime.
+          package-manager-cache: false
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: 1.4.5
+      - name: Compile release source on Ubuntu
+        run: |
+          bun install --frozen-lockfile --concurrent-scripts=1
+          bun run turbo run build --filter=@homarr/nextjs... --filter=@homarr/cli
+      - name: Verify and package the standalone runtime
+        run: |
+          set -euo pipefail
+          stage="$RUNNER_TEMP/homarr-native"
+          mkdir -p "$stage/bin" "$stage/db" "$stage/apps/cli" dist-native
+          cp -a apps/nextjs/.output/standalone/. "$stage/"
+          cp packages/cli/cli.cjs "$stage/apps/cli/"
+          cp -a packages/db/migrations "$stage/db/"
+          install -m 755 "$(command -v node)" "$stage/bin/node"
+          printf '%s\n' "$GITHUB_SHA" > "$stage/BUILD_COMMIT"
+          unset SKIP_ENV_VALIDATION
+          export DB_DIALECT=sqlite DB_DRIVER=better-sqlite3 DB_URL="$RUNNER_TEMP/homarr-smoke.sqlite"
+          export AUTH_SECRET="$(openssl rand -hex 32)" SECRET_ENCRYPTION_KEY="$(openssl rand -hex 32)"
+          (cd "$stage" && bin/node db/migrations/sqlite/migrate.cjs db/migrations/sqlite)
+          test -s "$DB_URL"
+          test -f "$stage/apps/nextjs/server.js"
+          tar --owner=0 --group=0 -czf dist-native/homarr-ubuntu24-amd64.tar.gz -C "$stage" .
+          (cd dist-native && sha256sum homarr-ubuntu24-amd64.tar.gz > SHA256SUMS)
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: homarr-ubuntu24-amd64
+          path: dist-native/
+          if-no-files-found: error
+          retention-days: 14
+          compression-level: 0
